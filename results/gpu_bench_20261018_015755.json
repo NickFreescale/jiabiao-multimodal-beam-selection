@@ -1,0 +1,42 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5090 Laptop GPU",
+  "total_mem_gb": 23.88922119140625,
+  "torch": "2.14.1+cu130",
+  "cuda": "13.0",
+  "loss": "conftr",
+  "iters": 10,
+  "n_samples": 15000,
+  "results": [
+    {
+      "name": "L",
+      "backbone": "r2d",
+      "batch": 32,
+      "precision": "bf16",
+      "grad_ckpt": false,
+      "loss": "conftr",
+      "note": "轻量: 2D ResNet-34/18 逐帧 + 时序 Transformer",
+      "params_M": 57.128128,
+      "status": "ok",
+      "peak_alloc_gb": 8.425702571868896,
+      "peak_reserved_gb": 10.4296875,
+      "sec_per_iter": 0.2683002700039651,
+      "samples_per_sec": 119.26935444204764
+    },
+    {
+      "name": "M",
+      "backbone": "r3d18",
+      "batch": 32,
+      "precision": "bf16",
+      "grad_ckpt": false,
+      "loss": "conftr",
+      "note": "主方案: 3x 3D ResNet-18 + Transformer (JSTSP)",
+      "params_M": 112.970432,
+      "status": "ok",
+      "peak_alloc_gb": 15.307251930236816,
+      "peak_reserved_gb": 16.9296875,
+      "sec_per_iter": 0.8395623499993234,
+      "samples_per_sec": 38.11509651430389
+    }
+  ],
+  "markdown": "| 配置 | backbone | batch | 精度 | ckpt | 峰值显存 GB (alloc / reserved) | 参数 | 样本/s | 每 epoch 分钟 (15000 样本) |\n|---|---|---|---|---|---|---|---|---|\n| L | r2d | 32 | bf16 | 否 | 8.4 / 10.4 | 57 M | 119 | 2.1 |\n| M | r3d18 | 32 | bf16 | 否 | 15.3 / 16.9 | 113 M | 38 | 6.6 |"
+}

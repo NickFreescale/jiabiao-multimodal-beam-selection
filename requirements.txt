@@ -1,0 +1,32 @@
+# Learning to Probe — 项目依赖
+# PyTorch 必须从 cu130 索引安装（RTX 50 系 / sm_120 不支持 cu126 wheel）：
+#   pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130
+# 其余依赖：
+#   pip install -r requirements.txt
+
+# 数值 / 数据
+numpy
+pandas
+scipy
+h5py
+scikit-learn
+
+# 图像 / 点云 / 地理
+pillow
+opencv-python
+plyfile
+utm
+
+# 模型与可微排序
+einops
+diffsort
+
+# 实验管理与可视化
+hydra-core
+tensorboard
+tqdm
+matplotlib
+seaborn
+
+# 测试
+pytest

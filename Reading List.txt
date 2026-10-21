@@ -1,0 +1,20 @@
+(IEEE COMMAG) DeepSense Dataset: https://deepsense6g.net/ 
+
+(IEEE JSTSP) Transformer-Based Beam Predictor: https://ieeexplore.ieee.org/document/10539181
+
+(ICLR) Conformal Prediction and Training: https://arxiv.org/abs/2110.09192
+
+(IEEE TCCN) Beam Selection with Formal Reliability Guarantees: https://ieeexplore.ieee.org/document/11361115
+
+
+
+  1.第一个链接是采用的数据集；
+  2.第二个链接是采用的多模态波束预测的backbone
+  3.第三个链接解释了什么是conformal predition and training
+
+  "C:\Users\y7064\SD_Yuanyuan\JiaBiao Su AI research\Conformal_Beam_Lesson.pdf"
+  这个文件是要训练的模型的核心目标。
+
+  要求：
+  先阅读文件并理解项目，然后输出一个项目框架的md文件，其中包括项目需要Python环境，项目使用的模型，项目需要的计算资源（
+  多少G的显存）等等
