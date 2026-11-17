@@ -1,5 +1,6 @@
 # Python environments and caches
 .venv/
+.venv-*/
 venv/
 env/
 __pycache__/
@@ -22,6 +23,8 @@ dist/
 
 # Large datasets, generated features, and model weights
 data/raw/
+scenario*_new/
+*.zip
 data/processed/
 data/cache/
 checkpoints/

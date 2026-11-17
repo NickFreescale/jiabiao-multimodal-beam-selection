@@ -1,0 +1,17 @@
+# 笔记本冒烟测试: 只验证代码能跑通, 不看指标。叠加在 stage1.yaml 之后使用:
+#   python -m src.train.train_stage1 --config configs/stage1.yaml configs/smoke.yaml loss.name=bce
+data:
+  subset: 64
+
+model:
+  d_model: 128
+  n_layers: 1
+  n_heads: 4
+
+train:
+  epochs: 2
+  batch_size: 4
+  num_workers: 2
+  max_steps_per_epoch: 8
+  warmup_steps: 2
+  out_dir: runs/smoke

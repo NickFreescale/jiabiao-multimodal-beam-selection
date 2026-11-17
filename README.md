@@ -4,7 +4,7 @@
 
 ## 当前进度
 
-仓库目前包含研究方案、参考论文和 GPU 显存/吞吐基准脚本。完整的数据预处理、训练、校准和评估流水线仍待实现；`项目框架.md` 中的目录和模块包含后续规划。
+仓库目前包含研究方案、参考论文、GPU 显存/吞吐基准脚本，以及阶段一（场景 31 的数据预处理与三种损失的监督训练）的代码。Conformal 训练、校准和评估仍待实现；`项目框架.md` 中的目录和模块包含后续规划。
 
 ## 现有文件
 
@@ -40,15 +40,40 @@ py -3.12 -m venv .venv
 
 运行结果输出到终端，并保存为 `results/gpu_bench_<时间戳>.json`。已有结果对应一台特定机器，不能直接代表其他机器的性能。
 
+## 阶段一：多模态波束预测（场景 31）
+
+用前 5 帧的相机、LiDAR、雷达、GPS 预测当前时刻 64 个波束的输出，比较三种损失：`mse`（回归 R_b/R*）、`ce`（交叉熵，标签 b*）、`bce`（多标签，好波束 R_b ≥ ratio·R*）。
+
+```powershell
+# 1. 预处理（约 4 分钟，输出约 3 GB 到 data/processed/scenario31）
+python -m src.data.preprocess --raw <场景31目录> --out data/processed/scenario31
+
+# 2. 单元测试
+python -m pytest -q
+
+# 3. 训练（服务器）；任意配置项都可以在命令行用 key=value 覆盖
+python -m src.train.train_stage1 --config configs/stage1.yaml loss.name=ce
+python -m src.train.train_stage1 --config configs/stage1.yaml loss.name=bce labels.train_ratio=0.9
+
+# 笔记本冒烟测试：只验证代码能跑通，不看指标
+python -m src.train.train_stage1 --config configs/stage1.yaml configs/smoke.yaml loss.name=bce
+```
+
+- 数据按 `seq_index` 整段划分为 train / val / cal / test（cal 留给后面的 conformal 校准）；功率含 NaN 的 79 个样本不作为预测目标。
+- SNR 的算法（`labels.snr_mode`）和底噪（`labels.noise_floor`）可配置，待与学长确认。
+- 默认 `model.encoder=r3d18` 在 batch 32 下约需 15 GB 显存（见 `results/gpu_bench_*.json`）；显存不足时用 `model.grad_ckpt=true` 或 `model.encoder=r2d`。
+- 每次运行输出到 `runs/<run_name>/`：`config.yaml`、`data.json`、`log.jsonl`、`best.pt`、`final.json`。
+- 本机（RTX 4060）使用 `.venv-laptop`，PyTorch 为 cu126 版本（驱动 566.24 不支持 cu130）。
+
 ## GitHub 同步与协作
 
-远端仓库：<https://github.com/NickFreescale/jiabiao-su-ai-research>（私有）。
+远端仓库：<https://github.com/NickFreescale/jiabiao-multimodal-beam-selection>（私有）。
 
 在新机器上首次获取项目：
 
 ```powershell
-git clone https://github.com/NickFreescale/jiabiao-su-ai-research.git
-cd jiabiao-su-ai-research
+git clone https://github.com/NickFreescale/jiabiao-multimodal-beam-selection.git
+cd jiabiao-multimodal-beam-selection
 ```
 
 每次开始工作前获取最新版本：

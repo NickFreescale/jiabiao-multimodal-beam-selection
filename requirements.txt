@@ -22,6 +22,7 @@ einops
 diffsort
 
 # 实验管理与可视化
+omegaconf
 hydra-core
 tensorboard
 tqdm
