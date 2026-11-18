@@ -38,6 +38,7 @@ conda activate l2p
 # 要用 fp32 对比时, 在命令行传 train.amp=none 覆盖
 GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -n 1)
 if [[ "$GPU_NAME" == *V100* ]]; then AMP=fp16; else AMP=bf16; fi
+for arg in "$@"; do [[ "$arg" == train.amp=* ]] && AMP="${arg#train.amp=}"; done   # 命令行指定的优先
 WORKERS=$(( ${SLURM_CPUS_PER_TASK:-8} - 1 ))     # 留 1 个核给主进程
 
 echo "作业 ${SLURM_JOB_ID} (${SLURM_JOB_NAME}) @ $(hostname)"
