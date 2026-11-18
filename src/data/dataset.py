@@ -18,7 +18,7 @@ import torch
 from torch.utils.data import Dataset
 
 from src.data.gps import gps_features
-from src.data.labels import estimate_noise_floor, make_targets
+from src.data.labels import estimate_noise_floor, make_targets, scenario_min_noise
 
 SPLITS = ("train", "val", "test")
 SPLIT_MODES = ("random", "sequence")
@@ -103,7 +103,11 @@ class BeamWindowDataset(Dataset):
 
 
 def build_datasets(data_cfg, label_cfg) -> tuple[dict[str, BeamWindowDataset], dict]:
-    """按配置构造 train / val / test; 底噪 (quality = rate 且 auto 时) 与 GPS 归一化范围只用 train 划分估计."""
+    """按配置构造 train / val / test.
+
+    底噪默认按 DeepSense 官方取整个场景的最小功率 (noise_floor = scenario_min, 一个处理目录即一个场景);
+    GPS 的 Min-Max 范围只用 train 划分估计。
+    """
     root = pathlib.Path(data_cfg.processed_dir)
     if not (root / "gps_latlon.npy").exists():
         raise SystemExit(f"{root} 是旧版预处理缓存 (缺少 gps_latlon.npy), 请重新运行 python -m src.data.preprocess")
@@ -130,8 +134,12 @@ def build_datasets(data_cfg, label_cfg) -> tuple[dict[str, BeamWindowDataset], d
     quality = label_cfg.quality
     noise = None                                                    # 只有 quality = rate 才需要底噪
     if quality == "rate":
-        noise = (estimate_noise_floor(power[split["train"]]) if label_cfg.noise_floor == "auto"
-                 else float(label_cfg.noise_floor))
+        if label_cfg.noise_floor == "scenario_min":                 # DeepSense 官方: 整个场景的最小功率
+            noise = scenario_min_noise(power)
+        elif label_cfg.noise_floor == "auto":                       # 对比用: train 划分功率的 1% 分位数
+            noise = estimate_noise_floor(power[split["train"]])
+        else:
+            noise = float(label_cfg.noise_floor)
     targets = make_targets(power, float(label_cfg.train_ratio), quality, noise, label_cfg.snr_mode)
     split = {name: rows[targets["valid"][rows]] for name, rows in split.items()}   # 去掉 Q* = 0 的样本
 

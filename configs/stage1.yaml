@@ -12,11 +12,12 @@ data:
     fractions: [0.8, 0.1, 0.1]               # train / val / test (学长: 8:1:1)
   subset: null                               # 每个划分最多取多少样本 (调试用), null = 全部
 
+# 原则: 遵循 DeepSense 官方做法 (Charan et al., arXiv:2209.07519, §V-B 式 (7))
 labels:
-  quality: power                             # 衡量波束好坏: power = 接收功率 (暂用, 待与通信老师确认) | rate = log2(1+SNR)
-  snr_mode: p_over_noise                     # 仅 quality=rate 时使用: SNR = 功率 / 底噪 (学长确认); 另一选项 p_minus_noise
-  noise_floor: auto                          # 仅 quality=rate 时使用: auto = train 划分功率的 1% 分位数; 或填数值
-  train_ratio: 0.9                           # 好波束: Q_b >= 0.9 · Q* (学长确认; bce 的标签, 也是选模型的指标)
+  quality: rate                              # 衡量波束好坏: rate = log2(1+SNR) 速率 | power = 原始功率读数 (仅作对比)
+  snr_mode: p_minus_noise                    # SNR = (P − P_v) / P_v, DeepSense 官方; p_over_noise 仅作对比
+  noise_floor: scenario_min                  # 底噪 P_v = 场景全部测量值的最小功率 (DeepSense 官方); auto = train 1% 分位数; 或填数值
+  train_ratio: 0.9                           # 好波束: R_b >= 0.9 · R* (学长确认; bce 的标签, 也是选模型的指标)
   eval_ratios: [0.9, 0.95, 0.8]              # 评估时额外报告的 ratio
 
 model:

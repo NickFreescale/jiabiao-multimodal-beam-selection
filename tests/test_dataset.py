@@ -38,17 +38,22 @@ def _cfg(path, mode="random", **data):
         "data": {"processed_dir": str(path), "frames": 5, "gps_frames": 2, "gps_mode": "jstsp",
                  "modalities": ["camera", "lidar", "radar", "gps"],
                  "split": {"mode": mode, "seed": 0, "fractions": [0.8, 0.1, 0.1]}, "subset": None, **data},
-        "labels": {"quality": "power", "snr_mode": "p_over_noise", "noise_floor": "auto", "train_ratio": 0.9,
-                   "eval_ratios": [0.9]},
+        "labels": {"quality": "rate", "snr_mode": "p_minus_noise", "noise_floor": "scenario_min",
+                   "train_ratio": 0.9, "eval_ratios": [0.9]},
     })
 
 
-def test_noise_floor_only_estimated_for_rate(processed):
+def test_noise_floor_options(processed):
     cfg = _cfg(processed)
-    assert build_datasets(cfg.data, cfg.labels)[1]["noise_floor"] is None
-    cfg.labels.quality = "rate"
     _, info = build_datasets(cfg.data, cfg.labels)
-    assert info["quality"] == "rate" and 0.125 < info["noise_floor"] < 0.135   # 0.125 + U(0, 0.5) 的 1% 分位数
+    power = np.load(processed / "power.npy")
+    assert info["quality"] == "rate" and info["noise_floor"] == pytest.approx(float(np.nanmin(power)))
+    cfg.labels.noise_floor = "auto"
+    assert 0.125 < build_datasets(cfg.data, cfg.labels)[1]["noise_floor"] < 0.135   # 0.125 + U(0, 0.5) 的 1% 分位数
+    cfg.labels.noise_floor = 0.12
+    assert build_datasets(cfg.data, cfg.labels)[1]["noise_floor"] == 0.12
+    cfg.labels.quality = "power"
+    assert build_datasets(cfg.data, cfg.labels)[1]["noise_floor"] is None
 
 
 @pytest.mark.parametrize("mode", ["random", "sequence"])
