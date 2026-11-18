@@ -33,6 +33,7 @@ from torch.utils.data import DataLoader
 from src.data.dataset import build_datasets
 from src.eval.metrics import beam_metrics
 from src.models.beam_net import BeamNet
+from src.models.jstsp_net import JSTSPNet
 from src.train.losses import LOSSES, stage1_loss
 
 
@@ -143,9 +144,14 @@ def main() -> None:
     # ---- 模型 / 优化器
     mc = cfg.model
     in_channels = {m: s[0] for m, s in data_info["shapes"].items() if m != "gps"}     # 单帧形状 (C, H, W)
-    model = BeamNet(list(cfg.data.modalities), in_channels, int(cfg.data.frames), mc.encoder, int(mc.d_model),
-                    int(mc.n_layers), int(mc.n_heads), float(mc.dropout), int(mc.token_grid), bool(mc.pretrained),
-                    bool(mc.grad_ckpt), int(cfg.data.gps_frames)).to(device)
+    if mc.encoder == "jstsp":                                  # JSTSP 2024 结构复现 (src/models/jstsp_net.py)
+        model = JSTSPNet(list(cfg.data.modalities), in_channels, int(cfg.data.frames), int(cfg.data.gps_frames),
+                         int(mc.n_layers), int(mc.n_heads), float(mc.dropout), bool(mc.pretrained),
+                         OmegaConf.select(cfg, "model.fuse", default="add")).to(device)
+    else:
+        model = BeamNet(list(cfg.data.modalities), in_channels, int(cfg.data.frames), mc.encoder, int(mc.d_model),
+                        int(mc.n_layers), int(mc.n_heads), float(mc.dropout), int(mc.token_grid), bool(mc.pretrained),
+                        bool(mc.grad_ckpt), int(cfg.data.gps_frames)).to(device)
     n_params = sum(p.numel() for p in model.parameters()) / 1e6
     pos_weight = None
     if cfg.loss.name == "bce" and cfg.loss.bce_pos_weight is not None:
@@ -185,7 +191,8 @@ def main() -> None:
           f"每 epoch {steps_per_epoch} 步  输出 {run_dir}")
 
     # ---- 训练
-    select = f"hit1@{float(cfg.labels.train_ratio)}"           # 选模型的指标: 第 1 个波束就是好波束的比例
+    # 选模型的指标 (val 上越大越好): 默认 hit1@train_ratio, 即第 1 个波束就是好波束的比例; 复现论文时用 top3_acc
+    select = OmegaConf.select(cfg, "train.select_metric", default=None) or f"hit1@{float(cfg.labels.train_ratio)}"
     best = -1.0
     log_f = open(run_dir / "log.jsonl", "a", encoding="utf-8")
     for epoch in range(1, int(tc.epochs) + 1):

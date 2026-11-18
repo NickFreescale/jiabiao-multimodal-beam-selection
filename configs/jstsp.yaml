@@ -1,0 +1,22 @@
+# JSTSP 2024 (Cui et al.) 复现配置, 叠加在 stage1.yaml 之后使用:
+#   python -m src.train.train_stage1 --config configs/stage1.yaml configs/jstsp.yaml
+#   sbatch --gres=gpu:v100:1 --job-name=jstsp-ce scripts/train_stage1.sh configs/jstsp.yaml
+# 数据量保持场景 31 (= 论文的 "场景 1", 表 I: 7012 个样本); 论文在场景 1 上的 top-3 为 0.9906 (表 III)。
+data:
+  processed_dir: data/processed/scenario31_jstsp   # python -m src.data.preprocess ... --style jstsp 的输出
+
+model:
+  encoder: jstsp           # src/models/jstsp_net.py: 逐帧 2D ResNet-18 + 两处 merged-attention 融合
+  n_layers: 8              # 每个融合模块的 Transformer 层数 (由表 IV 参数量反推)
+  n_heads: 4               # 论文未给出, 按 TransFuser [46]
+  dropout: 0.1             # 论文未给出, 按 TransFuser [46]
+  fuse: add                # add: 与表 IV 参数量一致; concat: 与正文 / 图 6 的描述一致
+  pretrained: false        # 论文未提预训练
+
+loss:
+  name: ce                 # §VI-A 式 (16)
+
+train:
+  epochs: 20               # 图 12 训练 20 个 epoch, 论文称 15 个 epoch 后收敛
+  cycle_epochs: 20         # 图 12 的曲线没有学习率重启造成的回落, 按一个周期覆盖全部 epoch
+  select_metric: top3_acc  # 论文报告 top-1 ~ top-3 准确率 (表 III 为 top-3)
