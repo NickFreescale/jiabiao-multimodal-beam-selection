@@ -33,6 +33,7 @@ checkpoints/
 *.ckpt
 *.safetensors
 runs/
+logs/
 wandb/
 
 # Machine-specific files
