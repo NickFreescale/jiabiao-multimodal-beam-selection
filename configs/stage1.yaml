@@ -43,7 +43,7 @@ train:
   cycle_epochs: 10                           # 每个余弦周期的 epoch 数 (论文未给出, 暂定)
   warmup_steps: 0                            # JSTSP 未提预热
   grad_clip: 1.0
-  amp: bf16                                  # bf16 | none (只在 CUDA 上生效)
+  amp: bf16                                  # bf16 | fp16 | none (只在 CUDA 上生效; V100 不支持 bf16, 用 fp16; 作业脚本会自动选)
   num_workers: 8
   device: auto                               # auto | cuda | cpu
   max_steps_per_epoch: null

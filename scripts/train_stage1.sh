@@ -34,9 +34,10 @@ trap 'rm -rf "$TMPDIR"' EXIT
 source ~/anaconda3/etc/profile.d/conda.sh
 conda activate l2p
 
-# 按分到的显卡选精度: V100 不支持 bf16, 用 fp32; L40S 等较新的显卡用 bf16
+# 按分到的显卡选混合精度: V100 不支持 bf16, 用 fp16 (Tensor Core 加速, 配合 GradScaler); L40S 等较新的显卡用 bf16
+# 要用 fp32 对比时, 在命令行传 train.amp=none 覆盖
 GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -n 1)
-if [[ "$GPU_NAME" == *V100* ]]; then AMP=none; else AMP=bf16; fi
+if [[ "$GPU_NAME" == *V100* ]]; then AMP=fp16; else AMP=bf16; fi
 WORKERS=$(( ${SLURM_CPUS_PER_TASK:-8} - 1 ))     # 留 1 个核给主进程
 
 echo "作业 ${SLURM_JOB_ID} (${SLURM_JOB_NAME}) @ $(hostname)"

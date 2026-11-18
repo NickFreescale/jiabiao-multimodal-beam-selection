@@ -53,6 +53,32 @@ def to_device(batch: dict[str, torch.Tensor], device: torch.device) -> dict[str,
     return {k: v.to(device, non_blocking=True) for k, v in batch.items()}
 
 
+# 混合精度 (train.amp): bf16 适合 L40S 等较新的显卡; V100 不支持 bf16, 用 fp16 (配合 GradScaler); none = fp32
+AMP_DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16, "none": None}
+AMP_NAMES = {torch.bfloat16: "bf16", torch.float16: "fp16", None: "fp32"}
+
+
+def train_step(model, batch, opt, scaler, loss_name, pos_weight, amp_dtype, device_type, grad_clip) -> tuple[float, int]:
+    """一步训练: 混合精度前向 → fp32 计算损失 → 反向 → 梯度裁剪 → 更新参数. 返回 (损失, batch 大小).
+
+    fp16 的数值范围小, 很小的梯度会变成 0, 所以由 GradScaler 先把损失放大再反向, 更新前再缩回;
+    梯度出现 inf / nan 时它会跳过这一步并调小放大倍数。bf16 和 fp32 时 scaler 不启用, 等同于普通的反向和更新。
+    """
+    with torch.autocast(device_type, dtype=amp_dtype or torch.float32, enabled=amp_dtype is not None):
+        out = model(batch)
+    loss = stage1_loss(loss_name, out.float(), batch, pos_weight)
+    if not torch.isfinite(loss):
+        raise FloatingPointError(f"损失为 {loss.item()}")
+    opt.zero_grad(set_to_none=True)
+    scaler.scale(loss).backward()
+    if grad_clip:
+        scaler.unscale_(opt)                                    # 裁剪前先把梯度缩回真实大小
+        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+    scaler.step(opt)
+    scaler.update()
+    return loss.item(), len(out)
+
+
 @torch.no_grad()
 def evaluate(model, loader, cfg, device, amp_dtype, pos_weight) -> dict[str, float]:
     model.eval()
@@ -88,7 +114,10 @@ def main() -> None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     else:
         device = torch.device(tc.device)
-    amp_dtype = torch.bfloat16 if tc.amp == "bf16" and device.type == "cuda" else None
+    if tc.amp not in AMP_DTYPES:
+        raise SystemExit(f"train.amp 必须是 {tuple(AMP_DTYPES)} 之一, 当前为 {tc.amp!r}")
+    amp_dtype = AMP_DTYPES[tc.amp] if device.type == "cuda" else None    # 混合精度只在 GPU 上启用
+    scaler = torch.amp.GradScaler(device.type, enabled=amp_dtype is torch.float16)
     if device.type == "cuda":
         torch.backends.cudnn.benchmark = True
         torch.set_float32_matmul_precision("high")
@@ -152,7 +181,7 @@ def main() -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     OmegaConf.save(cfg, run_dir / "config.yaml")
     (run_dir / "data.json").write_text(json.dumps(data_info, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"设备 {device}  精度 {'bf16' if amp_dtype else 'fp32'}  参数 {n_params:.1f} M  "
+    print(f"设备 {device}  精度 {AMP_NAMES[amp_dtype]}  参数 {n_params:.1f} M  "
           f"每 epoch {steps_per_epoch} 步  输出 {run_dir}")
 
     # ---- 训练
@@ -168,19 +197,14 @@ def main() -> None:
             if step >= steps_per_epoch:
                 break
             batch = to_device(batch, device)
-            with torch.autocast(device.type, dtype=amp_dtype or torch.float32, enabled=amp_dtype is not None):
-                out = model(batch)
-            loss = stage1_loss(cfg.loss.name, out.float(), batch, pos_weight)
-            if not torch.isfinite(loss):
-                raise SystemExit(f"epoch {epoch} step {step}: 损失为 {loss.item()}, 停止训练")
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            if tc.grad_clip:
-                torch.nn.utils.clip_grad_norm_(model.parameters(), float(tc.grad_clip))
-            opt.step()
+            try:
+                loss_val, n = train_step(model, batch, opt, scaler, cfg.loss.name, pos_weight, amp_dtype,
+                                         device.type, float(tc.grad_clip or 0))
+            except FloatingPointError as e:
+                raise SystemExit(f"epoch {epoch} step {step}: {e}, 停止训练") from e
             sched.step()
-            total += loss.item() * len(out)
-            n_seen += len(out)
+            total += loss_val * n
+            n_seen += n
         train_time = time.time() - t0
 
         val = evaluate(model, val_loader, cfg, device, amp_dtype, pos_weight)
