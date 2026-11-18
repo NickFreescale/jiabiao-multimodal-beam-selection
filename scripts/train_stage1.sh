@@ -24,6 +24,13 @@ set -eo pipefail                                  # 出错即停 (不用 -u: con
 export PYTHONUNBUFFERED=1                         # 日志实时写入, 不等缓冲区满
 cd "$SLURM_SUBMIT_DIR"                            # 回到提交作业时所在的目录 (项目根目录)
 
+# 临时文件放在计算节点本地 /tmp, 作业结束时删除。
+# sbatch 会继承提交窗口的环境变量; 若 TMPDIR 指向家目录 (网络磁盘 NFS), 数据加载子进程退出时
+# 清理 pymp-* 临时文件夹会报 "Device or resource busy"。
+export TMPDIR="/tmp/${USER}_${SLURM_JOB_ID}"
+mkdir -p "$TMPDIR"
+trap 'rm -rf "$TMPDIR"' EXIT
+
 source ~/anaconda3/etc/profile.d/conda.sh
 conda activate l2p
 
