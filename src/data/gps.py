@@ -38,17 +38,32 @@ def minmax_fit(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return lo, np.where(hi > lo, hi - lo, 1.0)
 
 
+def gps_offsets(latlon: np.ndarray, bs_latlon: tuple[float, float], mode: str) -> np.ndarray:
+    """第一步: 车辆经纬度 (N, 2) → 相对本场景基站的 (N, 2) 坐标 (m, float64)."""
+    lat, lon = latlon[:, 0], latlon[:, 1]
+    if mode == "local":
+        return latlon_to_local(lat, lon, *bs_latlon).astype(np.float64)
+    if mode == "jstsp":
+        return latlon_to_jstsp(lat, lon, *bs_latlon)
+    raise ValueError(f"未知 gps_mode {mode!r}; 可选: {GPS_MODES}")
+
+
+def gps_scaler(fit_offsets: np.ndarray, mode: str) -> tuple[np.ndarray, np.ndarray]:
+    """第二步的参数: 返回 (lo, rng), 模型输入 = (坐标 − lo) / rng.
+
+    jstsp: 在 fit_offsets (所有场景 train 划分用到的 GPS 帧) 上逐轴 Min-Max; local: 除以 LOCAL_SCALE。
+    """
+    if mode == "jstsp":
+        return minmax_fit(fit_offsets)
+    return np.zeros(2), np.full(2, LOCAL_SCALE)
+
+
 def gps_features(latlon: np.ndarray, bs_latlon: tuple[float, float], mode: str,
                  fit_rows: np.ndarray) -> tuple[np.ndarray, dict]:
-    """latlon: (N, 2) 车辆纬度 / 经度. fit_rows: 用来估计 Min-Max 范围的行 (只用 train 划分).
+    """单个场景: latlon (N, 2) 车辆纬度 / 经度; fit_rows 是用来估计 Min-Max 范围的行 (只用 train 划分).
 
     返回 (N, 2) float32 的模型输入, 以及记录换算参数的 dict。
     """
-    lat, lon = latlon[:, 0], latlon[:, 1]
-    if mode == "local":
-        return latlon_to_local(lat, lon, *bs_latlon) / np.float32(LOCAL_SCALE), {"mode": mode, "scale": LOCAL_SCALE}
-    if mode == "jstsp":
-        d = latlon_to_jstsp(lat, lon, *bs_latlon)
-        lo, rng = minmax_fit(d[fit_rows])
-        return ((d - lo) / rng).astype(np.float32), {"mode": mode, "min": lo.tolist(), "range": rng.tolist()}
-    raise ValueError(f"未知 gps_mode {mode!r}; 可选: {GPS_MODES}")
+    d = gps_offsets(latlon, bs_latlon, mode)
+    lo, rng = gps_scaler(d[fit_rows], mode)
+    return ((d - lo) / rng).astype(np.float32), {"mode": mode, "min": lo.tolist(), "range": rng.tolist()}

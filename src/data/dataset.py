@@ -5,6 +5,8 @@
             测试样本几乎都有 "近似重复" 的样本在训练集里, 分数偏乐观
   sequence  按 seq_index 整段划分, 测试集里的轨迹训练时完全没见过, 是更严格的检验
 GPS 按 JSTSP 只取窗口的前 gps_frames 帧 (默认 2 帧, 即 t-4、t-3)。
+data.processed_dir 给多个目录时 (如 DeepSense 场景 31–34) 合并训练: 每个场景在内部各自划分、用自己的底噪,
+样本带场景编号, 评估时可按场景统计 (对应 JSTSP 表 III)。
 """
 
 from __future__ import annotations
@@ -15,9 +17,9 @@ import pathlib
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import ConcatDataset, Dataset
 
-from src.data.gps import gps_features
+from src.data.gps import gps_offsets, gps_scaler
 from src.data.labels import estimate_noise_floor, make_targets, scenario_min_noise
 
 SPLITS = ("train", "val", "test")
@@ -65,10 +67,12 @@ def split_sequences(seq_of_rows: np.ndarray, rows: np.ndarray, fractions: list[f
 
 # ----------------------------------------------------------------------------- 数据集
 class BeamWindowDataset(Dataset):
-    """返回 dict: 图像类模态 (T, C, H, W)、gps (gps_frames, 2), 以及 b_star / good / quality / quality_norm / row."""
+    """一个场景的样本. 返回 dict: 图像类模态 (T, C, H, W)、gps (gps_frames, 2),
+    以及 b_star / good / quality / quality_norm / row / scenario (场景编号, 用于按场景统计指标)."""
 
     def __init__(self, processed_dir: str | pathlib.Path, rows: np.ndarray, targets: dict[str, np.ndarray],
-                 frames: int, modalities: list[str], gps: np.ndarray | None = None, gps_frames: int = 2):
+                 frames: int, modalities: list[str], gps: np.ndarray | None = None, gps_frames: int = 2,
+                 scenario: int = 0):
         self.dir = pathlib.Path(processed_dir)
         self.rows = rows
         self.targets = targets
@@ -76,6 +80,7 @@ class BeamWindowDataset(Dataset):
         self.image_modalities = [m for m in modalities if m != "gps"]
         self.gps = gps if "gps" in modalities else None
         self.gps_frames = gps_frames
+        self.scenario = scenario
         self._arrays: dict[str, np.ndarray] | None = None    # 每个 DataLoader 进程首次取样时各自打开内存映射
 
     def __getstate__(self) -> dict:
@@ -99,78 +104,112 @@ class BeamWindowDataset(Dataset):
         item["quality"] = torch.from_numpy(self.targets["quality"][r])
         item["quality_norm"] = torch.from_numpy(self.targets["quality_norm"][r])
         item["row"] = torch.tensor(r)
+        item["scenario"] = torch.tensor(self.scenario)
         return item
 
 
-def build_datasets(data_cfg, label_cfg) -> tuple[dict[str, BeamWindowDataset], dict]:
-    """按配置构造 train / val / test.
+def scenario_name(root: pathlib.Path) -> str:
+    """处理目录名去掉风格后缀, 如 scenario31_jstsp → scenario31."""
+    return root.name.removesuffix("_jstsp").removesuffix("_basic")
 
-    底噪默认按 DeepSense 官方取整个场景的最小功率 (noise_floor = scenario_min, 一个处理目录即一个场景);
-    GPS 的 Min-Max 范围只用 train 划分估计。
-    """
-    root = pathlib.Path(data_cfg.processed_dir)
+
+def _prepare_scenario(root: pathlib.Path, data_cfg, label_cfg, frames: int) -> dict:
+    """一个场景: 筛选 5 帧窗口 → 在本场景内划分 train / val / test → 用本场景的底噪计算标签."""
     if not (root / "gps_latlon.npy").exists():
         raise SystemExit(f"{root} 是旧版预处理缓存 (缺少 gps_latlon.npy), 请重新运行 python -m src.data.preprocess")
     meta = pd.read_csv(root / "meta.csv")
     power = np.load(root / "power.npy")
-    frames, gps_frames = int(data_cfg.frames), int(data_cfg.gps_frames)
-    if not 1 <= gps_frames <= frames:
-        raise SystemExit(f"data.gps_frames 必须在 1..{frames} 之间, 当前为 {gps_frames}")
 
     # 候选样本: 5 帧窗口合格且功率无 NaN (这一步与底噪无关, 可以先划分)
     windows = window_rows(meta, frames)
     candidates = windows[np.isfinite(power[windows]).all(axis=1)]
     sc = data_cfg.split
     fractions, seed = list(sc.fractions), int(sc.seed)
-    if len(fractions) != len(SPLITS):
-        raise SystemExit(f"data.split.fractions 需要 {len(SPLITS)} 个数 (train / val / test), 当前为 {fractions}")
     if sc.mode == "random":
         split = split_random(candidates, fractions, seed)
-    elif sc.mode == "sequence":
-        split = split_sequences(meta["seq_index"].to_numpy()[candidates], candidates, fractions, seed)
     else:
-        raise SystemExit(f"data.split.mode 必须是 {SPLIT_MODES} 之一, 当前为 {sc.mode!r}")
+        split = split_sequences(meta["seq_index"].to_numpy()[candidates], candidates, fractions, seed)
 
-    quality = label_cfg.quality
     noise = None                                                    # 只有 quality = rate 才需要底噪
-    if quality == "rate":
-        if label_cfg.noise_floor == "scenario_min":                 # DeepSense 官方: 整个场景的最小功率
+    if label_cfg.quality == "rate":
+        if label_cfg.noise_floor == "scenario_min":                 # DeepSense 官方: 本场景的最小功率
             noise = scenario_min_noise(power)
         elif label_cfg.noise_floor == "auto":                       # 对比用: train 划分功率的 1% 分位数
             noise = estimate_noise_floor(power[split["train"]])
         else:
             noise = float(label_cfg.noise_floor)
-    targets = make_targets(power, float(label_cfg.train_ratio), quality, noise, label_cfg.snr_mode)
+    targets = make_targets(power, float(label_cfg.train_ratio), label_cfg.quality, noise, label_cfg.snr_mode)
     split = {name: rows[targets["valid"][rows]] for name, rows in split.items()}   # 去掉 Q* = 0 的样本
-
     bs_latlon = tuple(json.loads((root / "info.json").read_text(encoding="utf-8"))["bs_latlon"])
-    gps_offsets = np.arange(gps_frames) - (frames - 1)              # 窗口前 gps_frames 帧相对 t 的偏移
-    gps_fit_rows = np.unique((split["train"][:, None] + gps_offsets).ravel())
-    gps, gps_info = gps_features(np.load(root / "gps_latlon.npy"), bs_latlon, data_cfg.gps_mode, gps_fit_rows)
+    return {"root": root, "name": scenario_name(root), "meta": meta, "windows": windows, "split": split,
+            "noise": noise, "targets": targets, "bs_latlon": bs_latlon,
+            "latlon": np.load(root / "gps_latlon.npy")}
 
-    datasets, counts = {}, {}
+
+def build_datasets(data_cfg, label_cfg) -> tuple[dict[str, Dataset], dict]:
+    """按配置构造 train / val / test.
+
+    data.processed_dir 可以是一个目录 (一个场景) 或多个目录 (多个场景合并训练)。每个场景各自筛选窗口、
+    按 data.split 在本场景内划分 (所以各划分中场景的比例一致)、用本场景的底噪计算标签
+    (noise_floor = scenario_min 时即 DeepSense 官方的场景最小功率); GPS 先换算到本场景的基站,
+    再在所有场景 train 划分用到的 GPS 帧上统一归一化。多个场景时返回 ConcatDataset。
+    """
+    dirs = data_cfg.processed_dir
+    dirs = [dirs] if isinstance(dirs, str) else list(dirs)
+    frames, gps_frames = int(data_cfg.frames), int(data_cfg.gps_frames)
+    if not 1 <= gps_frames <= frames:
+        raise SystemExit(f"data.gps_frames 必须在 1..{frames} 之间, 当前为 {gps_frames}")
+    sc = data_cfg.split
+    if len(sc.fractions) != len(SPLITS):
+        raise SystemExit(f"data.split.fractions 需要 {len(SPLITS)} 个数 (train / val / test), 当前为 {list(sc.fractions)}")
+    if sc.mode not in SPLIT_MODES:
+        raise SystemExit(f"data.split.mode 必须是 {SPLIT_MODES} 之一, 当前为 {sc.mode!r}")
+    scenarios = [_prepare_scenario(pathlib.Path(d), data_cfg, label_cfg, frames) for d in dirs]
+
+    # GPS: 各场景换算到自己的基站 → 在所有场景 train 划分用到的 GPS 帧上拟合归一化范围
+    rel = np.arange(gps_frames) - (frames - 1)                      # 窗口前 gps_frames 帧相对 t 的偏移
+    offsets = [gps_offsets(s["latlon"], s["bs_latlon"], data_cfg.gps_mode) for s in scenarios]
+    fit = np.concatenate([o[np.unique((s["split"]["train"][:, None] + rel).ravel())]
+                          for o, s in zip(offsets, scenarios)])
+    lo, rng = gps_scaler(fit, data_cfg.gps_mode)
+    gps = [((o - lo) / rng).astype(np.float32) for o in offsets]
+
+    modalities = list(data_cfg.modalities)
+    datasets, counts, per_scenario = {}, {}, {s["name"]: {} for s in scenarios}
     for name in SPLITS:
-        rows = split[name][: int(data_cfg.subset)] if data_cfg.subset else split[name]
-        datasets[name] = BeamWindowDataset(root, rows, targets, frames, list(data_cfg.modalities), gps, gps_frames)
-        counts[name] = len(rows)
+        parts = []
+        for k, s in enumerate(scenarios):
+            rows = s["split"][name][: int(data_cfg.subset)] if data_cfg.subset else s["split"][name]
+            parts.append(BeamWindowDataset(s["root"], rows, s["targets"], frames, modalities, gps[k], gps_frames, k))
+            per_scenario[s["name"]][name] = len(rows)
+        datasets[name] = parts[0] if len(parts) == 1 else ConcatDataset(parts)
+        counts[name] = sum(len(p) for p in parts)
 
-    train_good = targets["good"][datasets["train"].rows]
+    train_parts = datasets["train"].datasets if len(scenarios) > 1 else [datasets["train"]]
+    train_good = np.concatenate([p.targets["good"][p.rows] for p in train_parts])
     n_pos = int(train_good.sum())
-    shapes = {m: tuple(np.load(root / IMAGE_FILES[m], mmap_mode="r").shape[1:])
-              for m in data_cfg.modalities if m != "gps"}
-    seq = meta["seq_index"].to_numpy()
+    shapes = [{m: tuple(np.load(s["root"] / IMAGE_FILES[m], mmap_mode="r").shape[1:])
+               for m in modalities if m != "gps"} for s in scenarios]
+    if any(sh != shapes[0] for sh in shapes):
+        raise SystemExit(f"各场景的输入形状不一致: {dict(zip([s['name'] for s in scenarios], shapes))}")
+    noises = {s["name"]: s["noise"] for s in scenarios}
     info = {
-        "quality": quality,
-        "noise_floor": noise,
+        "scenarios": [s["name"] for s in scenarios],
+        "quality": label_cfg.quality,
+        "noise_floor": scenarios[0]["noise"] if len(scenarios) == 1 else None,   # 单场景时的底噪
+        "noise_floors": noises,
         "counts": counts,
-        "split": {"mode": sc.mode, "seed": seed, "fractions": fractions},
-        "n_window_rows": int(len(windows)),
-        "n_dropped_invalid": int(len(windows) - sum(len(r) for r in split.values())),
+        "counts_per_scenario": per_scenario,
+        "split": {"mode": sc.mode, "seed": int(sc.seed), "fractions": list(sc.fractions)},
+        "n_window_rows": int(sum(len(s["windows"]) for s in scenarios)),
+        "n_dropped_invalid": int(sum(len(s["windows"]) - sum(len(r) for r in s["split"].values())
+                                     for s in scenarios)),
         "mean_good_train": float(train_good.sum(axis=1).mean()),
         "bce_pos_weight": float((train_good.size - n_pos) / max(n_pos, 1)),
-        "shapes": shapes,
-        "gps": gps_info,
-        "seq_per_split": {name: np.unique(seq[r]).tolist() for name, r in split.items()},
-        "split_rows": {name: r.tolist() for name, r in split.items()},
+        "shapes": shapes[0],
+        "gps": {"mode": data_cfg.gps_mode, "min": lo.tolist(), "range": rng.tolist()},
+        "seq_per_split": {s["name"]: {n: np.unique(s["meta"]["seq_index"].to_numpy()[r]).tolist()
+                                      for n, r in s["split"].items()} for s in scenarios},
+        "split_rows": {s["name"]: {n: r.tolist() for n, r in s["split"].items()} for s in scenarios},
     }
     return datasets, info

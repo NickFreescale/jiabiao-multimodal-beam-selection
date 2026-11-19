@@ -48,6 +48,27 @@ def test_non_finite_loss_raises():
         train_step(model, batch, opt, scaler, "ce", None, None, "cpu", 1.0)
 
 
+def test_evaluate_reports_per_scenario():
+    from omegaconf import OmegaConf
+
+    from src.train.train_stage1 import evaluate
+
+    class Echo(nn.Module):                                   # 直接把真实速率当作打分: 所有指标都应为满分
+        def forward(self, batch):
+            return batch["quality"]
+
+    g = torch.Generator().manual_seed(0)
+    loader = []
+    for scen in (0, 1, 1):
+        q = torch.rand(4, 64, generator=g) + 0.1
+        loader.append({"quality": q, "b_star": q.argmax(dim=1), "scenario": torch.full((4,), scen)})
+    cfg = OmegaConf.create({"loss": {"name": "ce"}, "labels": {"train_ratio": 0.9, "eval_ratios": [0.9]}})
+    m = evaluate(Echo(), loader, cfg, torch.device("cpu"), None, None, ["scenario31", "scenario32"])
+    assert m["top1_acc"] == 1.0 and m["hit1@0.9"] == 1.0
+    assert {k: v["n"] for k, v in m["per_scenario"].items()} == {"scenario31": 4, "scenario32": 8}
+    assert "per_scenario" not in evaluate(Echo(), loader, cfg, torch.device("cpu"), None, None, ["scenario31"])
+
+
 def test_amp_options():
     assert set(AMP_DTYPES) == {"bf16", "fp16", "none"}
     assert AMP_NAMES[AMP_DTYPES["fp16"]] == "fp16" and AMP_NAMES[AMP_DTYPES["none"]] == "fp32"

@@ -81,9 +81,10 @@ def train_step(model, batch, opt, scaler, loss_name, pos_weight, amp_dtype, devi
 
 
 @torch.no_grad()
-def evaluate(model, loader, cfg, device, amp_dtype, pos_weight) -> dict[str, float]:
+def evaluate(model, loader, cfg, device, amp_dtype, pos_weight, scenario_names: list[str] | None = None) -> dict:
+    """在一个划分上评估. 多个场景时另外给出 per_scenario: {场景名: 指标} (对应论文表 III 的各列)."""
     model.eval()
-    outs, qualities, b_stars, losses = [], [], [], []
+    outs, qualities, b_stars, scens, losses = [], [], [], [], []
     for batch in loader:
         batch = to_device(batch, device)
         with torch.autocast(device.type, dtype=amp_dtype or torch.float32, enabled=amp_dtype is not None):
@@ -93,10 +94,17 @@ def evaluate(model, loader, cfg, device, amp_dtype, pos_weight) -> dict[str, flo
         outs.append(out.cpu())
         qualities.append(batch["quality"].cpu())
         b_stars.append(batch["b_star"].cpu())
-    out, quality, b_star = torch.cat(outs), torch.cat(qualities), torch.cat(b_stars)
+        scens.append(batch["scenario"].cpu())
+    out, quality, b_star, scen = torch.cat(outs), torch.cat(qualities), torch.cat(b_stars), torch.cat(scens)
     ratios = list(dict.fromkeys([float(cfg.labels.train_ratio), *map(float, cfg.labels.eval_ratios)]))
-    metrics = beam_metrics(out, quality, b_star, cfg.loss.name, ratios, float(cfg.labels.train_ratio))
+    train_ratio = float(cfg.labels.train_ratio)
+    metrics = beam_metrics(out, quality, b_star, cfg.loss.name, ratios, train_ratio)
     metrics["loss"] = sum(losses) / len(out)
+    if scenario_names and len(scenario_names) > 1:
+        metrics["per_scenario"] = {
+            name: {**beam_metrics(out[m], quality[m], b_star[m], cfg.loss.name, ratios, train_ratio), "n": int(m.sum())}
+            for k, name in enumerate(scenario_names) if (m := scen == k).any()
+        }
     return metrics
 
 
@@ -125,12 +133,12 @@ def main() -> None:
 
     # ---- 数据
     datasets, data_info = build_datasets(cfg.data, cfg.labels)
+    scenario_names = data_info["scenarios"]
     if data_info["noise_floor"] is not None:
-        cfg.labels.noise_floor = data_info["noise_floor"]      # 记录实际使用的底噪, 便于复现
-        noise_txt = f"底噪 {data_info['noise_floor']:.4f}"
-    else:
-        noise_txt = "不使用底噪"
-    print(f"样本数 {data_info['counts']}  好坏按 {data_info['quality']} ({noise_txt})  "
+        cfg.labels.noise_floor = data_info["noise_floor"]      # 单场景: 记录实际使用的底噪, 便于复现
+    noises = {k: v for k, v in data_info["noise_floors"].items() if v is not None}
+    noise_txt = ("底噪 " + ", ".join(f"{k} {v:.4f}" for k, v in noises.items())) if noises else "不使用底噪"
+    print(f"场景 {scenario_names}  样本数 {data_info['counts']}  好坏按 {data_info['quality']} ({noise_txt})  "
           f"train 平均好波束数 {data_info['mean_good_train']:.2f}  丢弃无效标签 {data_info['n_dropped_invalid']}")
     loader_kw = dict(batch_size=int(tc.batch_size), num_workers=int(tc.num_workers),
                      pin_memory=device.type == "cuda", persistent_workers=int(tc.num_workers) > 0)
@@ -238,12 +246,15 @@ def main() -> None:
     state = torch.load(run_dir / "best.pt", map_location=device, weights_only=False)
     model.load_state_dict(state["model"])
     final = {"best_epoch": state["epoch"], "select_metric": select,
-             "val": evaluate(model, val_loader, cfg, device, amp_dtype, pos_weight),
-             "test": evaluate(model, test_loader, cfg, device, amp_dtype, pos_weight)}
+             "val": evaluate(model, val_loader, cfg, device, amp_dtype, pos_weight, scenario_names),
+             "test": evaluate(model, test_loader, cfg, device, amp_dtype, pos_weight, scenario_names)}
     (run_dir / "final.json").write_text(json.dumps(final, indent=2), encoding="utf-8")
     t = final["test"]
     print(f"最优 epoch {final['best_epoch']}  test: top1 {t['top1_acc']:.3f}  top3 {t['top3_acc']:.3f}  "
           f"{select} {t[select]:.3f}  quality_ratio_top1 {t['quality_ratio_top1']:.3f}")
+    for name, m in t.get("per_scenario", {}).items():                # 多场景: 逐个场景的 test 结果 (论文表 III)
+        print(f"  {name} (n={m['n']}): top1 {m['top1_acc']:.3f}  top3 {m['top3_acc']:.3f}  "
+              f"{select} {m[select]:.3f}  quality_ratio_top1 {m['quality_ratio_top1']:.3f}")
 
 
 if __name__ == "__main__":

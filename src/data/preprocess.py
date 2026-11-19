@@ -32,6 +32,7 @@ import gc
 import io
 import json
 import math
+import os
 import pathlib
 import time
 from datetime import datetime
@@ -319,6 +320,10 @@ def main() -> None:
     rad = np.lib.format.open_memmap(out / "radar.npy", "w+", np.float16,
                                     (n, 1 if jstsp else 2, *params["radar_size"]))
 
+    # 子进程里的数学库 (OpenBLAS 等) 只用 1 个线程: 进程之间已经并行, 每个进程再按 CPU 核数开线程
+    # 只会多占内存 (每个线程都预留缓冲区; 内存紧张时会报 "OpenBLAS error: Memory allocation still failed")
+    for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ.setdefault(var, "1")
     print(f"[2/4] 逐帧处理相机 / LiDAR / 雷达 ({args.style}): {args.workers} 个进程")
     tasks = [(resolve(c), resolve(l), resolve(r))
              for c, l, r in zip(df["unit1_rgb"], df["unit1_lidar"], df["unit1_radar"])]

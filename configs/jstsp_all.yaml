@@ -1,0 +1,12 @@
+# JSTSP 复现: DeepSense 场景 31–34 (= 论文场景 1–4) 合并训练一个模型, 对应论文图 13 的 "Scenario All"。
+# 叠加在 stage1.yaml、jstsp.yaml 之后使用:
+#   sbatch --gres=gpu:v100:1 --time=06:00:00 --job-name=jstsp-all-ce scripts/train_stage1.sh configs/jstsp.yaml configs/jstsp_all.yaml
+# 每个场景在内部各自按 8:1:1 划分、用自己的最小功率作底噪; final.json 中有逐场景的结果 (per_scenario)。
+# 论文表 III 的 top-3: 场景 1–4 为 0.9906 / 0.8841 / 0.8932 / 0.9095, 总体 0.9159。
+# 单个场景单独训练时不用本文件, 改为在命令行指定: data.processed_dir=data/processed/scenario32_jstsp
+data:
+  processed_dir:
+    - data/processed/scenario31_jstsp
+    - data/processed/scenario32_jstsp
+    - data/processed/scenario33_jstsp
+    - data/processed/scenario34_jstsp
