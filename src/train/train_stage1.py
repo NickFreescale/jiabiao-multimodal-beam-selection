@@ -155,7 +155,8 @@ def main() -> None:
     if mc.encoder == "jstsp":                                  # JSTSP 2024 结构复现 (src/models/jstsp_net.py)
         model = JSTSPNet(list(cfg.data.modalities), in_channels, int(cfg.data.frames), int(cfg.data.gps_frames),
                          int(mc.n_layers), int(mc.n_heads), float(mc.dropout), bool(mc.pretrained),
-                         OmegaConf.select(cfg, "model.fuse", default="add")).to(device)
+                         OmegaConf.select(cfg, "model.fuse", default="add"),
+                         OmegaConf.select(cfg, "model.backbone", default="r2d")).to(device)   # 旧配置没有此项, 即 2D
     else:
         model = BeamNet(list(cfg.data.modalities), in_channels, int(cfg.data.frames), mc.encoder, int(mc.d_model),
                         int(mc.n_layers), int(mc.n_heads), float(mc.dropout), int(mc.token_grid), bool(mc.pretrained),

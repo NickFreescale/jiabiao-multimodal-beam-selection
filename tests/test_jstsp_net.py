@@ -59,3 +59,38 @@ def test_subset_of_modalities_and_token_count():
 def test_unknown_fuse_mode():
     with pytest.raises(ValueError):
         JSTSPNet(MODS, IN_CH, frames=5, fuse="sum")
+
+
+# ----------------------------------------------------------------------------- 3D 对照版本 (backbone="r3d")
+def test_r2d_is_default_and_unchanged():
+    model = JSTSPNet(MODS, IN_CH, frames=5, gps_frames=2)
+    assert model.backbone == "r2d"
+    explicit = JSTSPNet(MODS, IN_CH, frames=5, gps_frames=2, backbone="r2d")
+    assert list(model.state_dict()) == list(explicit.state_dict())   # 旧 checkpoint 的键名不变
+
+
+def test_r3d_parameter_and_token_counts():
+    model = JSTSPNet(MODS, IN_CH, frames=5, gps_frames=2, backbone="r3d")
+    assert _count(model.branches["camera"]) == 33_166_272           # torchvision r3d_18 去掉全连接层
+    assert _count(model.branches["radar"]) == 33_147_456            # 1 通道输入的编码卷积
+    assert _count(model.branches["camera"].extract1) == 2_000_640
+    assert _count(model.branches["camera"].extract2) == 31_137_280
+    assert model.fusion1.pos_emb.shape[1] == 3 * 3 * 8 * 8 + 2      # 5 帧经 layer2 压到 3 帧
+    assert model.fusion2.pos_emb.shape[1] == 3 * 1 * 8 * 8 + 2      # 经 layer3、layer4 压到 1 帧
+    assert _count(model) == 126_786_624
+
+
+@pytest.mark.parametrize("fuse", ["add", "concat"])
+def test_r3d_forward_backward(fuse):
+    model = JSTSPNet(MODS, IN_CH, frames=5, gps_frames=2, n_layers=1, fuse=fuse, backbone="r3d")
+    batch = _inputs(hw=32)
+    out = model(batch)
+    assert out.shape == (2, 64)
+    batch["b_star"] = torch.tensor([3, 60])
+    stage1_loss("ce", out, batch).backward()
+    assert all(p.grad is not None for p in model.parameters())
+
+
+def test_unknown_backbone():
+    with pytest.raises(ValueError):
+        JSTSPNet(MODS, IN_CH, frames=5, backbone="r4d")

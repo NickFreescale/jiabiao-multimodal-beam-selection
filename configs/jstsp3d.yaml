@@ -1,0 +1,9 @@
+# JSTSP 复现的 3D 对照版本: 把每种图像模态的逐帧 2D ResNet-18 换成 3D ResNet-18 (torchvision r3d_18),
+# 融合模块、GPS 分支、输出 MLP 和训练设置都不变。用来检验 "论文作者实际用的是 3D (正文的写法)" 这一可能;
+# 默认的 2D 版本 (与表 IV 参数量一致) 不受影响, post-hoc conformal 仍在 2D 版本上做。
+# 叠加在 jstsp.yaml (以及 jstsp_all.yaml) 之后使用:
+#   sbatch --gres=gpu:v100:1 --time=12:00:00 --job-name=all-ce-3d scripts/train_stage1.sh \
+#       configs/jstsp.yaml configs/jstsp_all.yaml configs/jstsp3d.yaml
+# 参数量约 1.27 亿 (2D 版本 6128 万); 编码层没有 max-pool, 计算量明显更大, 先用小作业实测速度和显存。
+model:
+  backbone: r3d

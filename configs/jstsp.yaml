@@ -11,6 +11,7 @@ model:
   n_heads: 4               # 论文未给出, 按 TransFuser [46]
   dropout: 0.1             # 论文未给出, 按 TransFuser [46]
   fuse: add                # add: 与表 IV 参数量一致; concat: 与正文 / 图 6 的描述一致
+  backbone: r2d            # r2d: 逐帧 2D ResNet-18 (与表 IV 一致); r3d: 3D ResNet-18 (与正文一致, 见 configs/jstsp3d.yaml)
   pretrained: false        # 论文未提预训练
 
 loss:
