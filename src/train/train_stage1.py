@@ -44,6 +44,20 @@ def load_config(paths: list[str], overrides: list[str]):
     return cfg
 
 
+def build_model(cfg, data_info: dict) -> torch.nn.Module:
+    """按配置创建模型 (在 CPU 上). 训练和 src/eval/export_outputs.py 共用, 保证两边结构一致."""
+    mc = cfg.model
+    in_channels = {m: s[0] for m, s in data_info["shapes"].items() if m != "gps"}     # 单帧形状 (C, H, W)
+    if mc.encoder == "jstsp":                                  # JSTSP 2024 结构复现 (src/models/jstsp_net.py)
+        return JSTSPNet(list(cfg.data.modalities), in_channels, int(cfg.data.frames), int(cfg.data.gps_frames),
+                        int(mc.n_layers), int(mc.n_heads), float(mc.dropout), bool(mc.pretrained),
+                        OmegaConf.select(cfg, "model.fuse", default="add"),
+                        OmegaConf.select(cfg, "model.backbone", default="r2d"))   # 旧配置没有此项, 即 2D
+    return BeamNet(list(cfg.data.modalities), in_channels, int(cfg.data.frames), mc.encoder, int(mc.d_model),
+                   int(mc.n_layers), int(mc.n_heads), float(mc.dropout), int(mc.token_grid), bool(mc.pretrained),
+                   bool(mc.grad_ckpt), int(cfg.data.gps_frames))
+
+
 def seed_everything(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -151,16 +165,7 @@ def main() -> None:
 
     # ---- 模型 / 优化器
     mc = cfg.model
-    in_channels = {m: s[0] for m, s in data_info["shapes"].items() if m != "gps"}     # 单帧形状 (C, H, W)
-    if mc.encoder == "jstsp":                                  # JSTSP 2024 结构复现 (src/models/jstsp_net.py)
-        model = JSTSPNet(list(cfg.data.modalities), in_channels, int(cfg.data.frames), int(cfg.data.gps_frames),
-                         int(mc.n_layers), int(mc.n_heads), float(mc.dropout), bool(mc.pretrained),
-                         OmegaConf.select(cfg, "model.fuse", default="add"),
-                         OmegaConf.select(cfg, "model.backbone", default="r2d")).to(device)   # 旧配置没有此项, 即 2D
-    else:
-        model = BeamNet(list(cfg.data.modalities), in_channels, int(cfg.data.frames), mc.encoder, int(mc.d_model),
-                        int(mc.n_layers), int(mc.n_heads), float(mc.dropout), int(mc.token_grid), bool(mc.pretrained),
-                        bool(mc.grad_ckpt), int(cfg.data.gps_frames)).to(device)
+    model = build_model(cfg, data_info).to(device)
     n_params = sum(p.numel() for p in model.parameters()) / 1e6
     pos_weight = None
     if cfg.loss.name == "bce" and cfg.loss.bce_pos_weight is not None:
