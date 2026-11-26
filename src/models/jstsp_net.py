@@ -232,6 +232,11 @@ class JSTSPNet(nn.Module):
         return new_feats, gps
 
     def forward(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:
+        return self.head(self.features(batch))
+
+    def features(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:
+        """输出 MLP 之前的特征 (B, 512): 各 token 求和后的向量. forward = head(features).
+        conformal training 只训练 head 时, 先用它把所有样本的特征导出一次 (src/eval/export_features.py)。"""
         b = batch[self.image_mods[0] if self.image_mods else "gps"].shape[0]
         feats = {m: self.branches[m].extract1(self.branches[m].encode(self._prepare(m, batch[m])))
                  for m in self.image_mods}              # 2D: (B·T, 128, 32, 32); 3D: (B, 128, 3, 64, 64)
@@ -249,4 +254,4 @@ class JSTSPNet(nn.Module):
             tokens = [f.mean(dim=(3, 4)).transpose(1, 2) for f in feats.values()]           # 每种模态 1 个 token
         if gps is not None:
             tokens.append(gps)                                               # 2 个 GPS token
-        return self.head(torch.cat(tokens, dim=1).sum(dim=1))                # 2D: 17 个、3D: 5 个 token 求和 → 64 维
+        return torch.cat(tokens, dim=1).sum(dim=1)                           # 2D: 17 个、3D: 5 个 token 求和 → (B, 512)
