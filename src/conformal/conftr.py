@@ -13,7 +13,9 @@
       Ω     = max(0, Σ_k C_k − κ)              集合大小中超过 κ 个的部分 (κ = 1: 不惩罚只试探 1 个)
       L_cov = 1 − max_{k ∈ 好波束} C_k           集合里没有好波束的程度。论文式 (5) 只有一个正确类别,
                                                这里推广为 "覆盖任意一个好波束即可"
-      loss  = log( mean(L_cov + λ · Ω) ) [+ ce_weight · 交叉熵]   (交叉熵为可选项, 论文默认不用)
+      loss  = log( mean(w_cov · L_cov + λ · Ω) ) [+ ce_weight · 交叉熵]
+              w_cov = 0 即论文式 (3) 的基本版 (只惩罚集合大小, 覆盖率靠每个 batch 内的校准保证);
+              w_cov > 0 即论文式 (4) 加上覆盖项; 交叉熵为可选项, 论文默认不用
 训练时得到的 τ 不保留; 训练后仍要用 posthoc.py 在单独的校准数据上重新校准, 才有严格的覆盖保证 (论文 §3.1)。
 """
 
@@ -79,8 +81,14 @@ def soft_sets(probs: torch.Tensor, tau: torch.Tensor, temperature: float, min_si
 
 def conftr_loss(logits: torch.Tensor, good: torch.Tensor, alpha: float, temperature: float, dispersion: float,
                 size_weight: float, kappa: float = 1.0, min_size: int = 1, ce_weight: float = 0.0,
-                b_star: torch.Tensor | None = None, hard_quantile: bool = False) -> tuple[torch.Tensor, dict]:
-    """一个 mini-batch 的 ConfTr 损失: 前一半校准, 后一半预测并计算损失. 返回 (损失, 统计量)."""
+                b_star: torch.Tensor | None = None, hard_quantile: bool = False,
+                cov_weight: float = 1.0) -> tuple[torch.Tensor, dict]:
+    """一个 mini-batch 的 ConfTr 损失: 前一半校准, 后一半预测并计算损失. 返回 (损失, 统计量).
+
+    cov_weight 为覆盖项 L_cov 的权重 (0 = 论文式 (3) 的基本版, 只惩罚集合大小)。
+    """
+    if cov_weight == 0 and size_weight == 0:
+        raise ValueError("cov_weight 和 size_weight 不能同时为 0")
     n = len(logits)
     if n < 4:
         raise ValueError("batch 太小, 无法一半校准一半预测")
@@ -91,7 +99,7 @@ def conftr_loss(logits: torch.Tensor, good: torch.Tensor, alpha: float, temperat
     size = c.sum(dim=1)
     omega = F.relu(size - kappa)
     l_cov = 1.0 - c.masked_fill(~good[half:], 0.0).max(dim=1).values
-    loss = torch.log(torch.mean(l_cov + size_weight * omega) + 1e-8)
+    loss = torch.log(torch.mean(cov_weight * l_cov + size_weight * omega) + 1e-8)
     if ce_weight > 0:
         if b_star is None:
             raise ValueError("ce_weight > 0 时需要 b_star")

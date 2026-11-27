@@ -12,6 +12,7 @@ from src.conformal.conftr import COVERED, conformal_rank, conftr_loss, smooth_th
 from src.conformal.posthoc import beam_costs, calibrate, prediction_sets, target_mask
 from src.conformal.run_posthoc import load_outputs
 from src.conformal.train_conftr_head import build_head
+from src.conformal.sweep_conftr_head import main as sweep_main
 from src.conformal.train_conftr_head import main as train_main
 from src.eval.export_features import main as export_features_main
 from src.models.jstsp_net import JSTSPNet
@@ -90,6 +91,17 @@ def test_conftr_loss_is_differentiable():
         conftr_loss(logits, good, 0.1, 0.02, 0.01, 0.01, ce_weight=1.0)                 # 加交叉熵需要 b_star
 
 
+def test_cov_weight_zero_is_the_size_only_objective():
+    _, probs, good, _ = _probs_and_good()
+    logits = torch.log(probs).float()                                       # softmax(log p) = p
+    loss, _ = conftr_loss(logits, good, 0.1, 0.02, 0.01, size_weight=1.0, cov_weight=0.0)
+    tau = smooth_threshold(probs[:200].float(), good[:200], 0.1, 0.01, 1)
+    size = soft_sets(probs[200:].float(), tau, 0.02, 1).sum(dim=1)
+    assert float(loss) == pytest.approx(float(torch.log(torch.relu(size - 1).mean() + 1e-8)), rel=1e-4)
+    with pytest.raises(ValueError):
+        conftr_loss(logits, good, 0.1, 0.02, 0.01, size_weight=0.0, cov_weight=0.0)
+
+
 def test_export_features_and_train_head_end_to_end(tmp_path):
     run, model, datasets = _make_run(tmp_path)
     export_features_main([str(run), "--device", "cpu", "--num-workers", "0"])
@@ -113,3 +125,13 @@ def test_export_features_and_train_head_end_to_end(tmp_path):
     d = load_outputs(out)                                                   # 可以直接交给 run_posthoc
     assert d["loss_name"] == "ce" and d["val_logits"].shape == (len(datasets["val"]), 64)
     assert np.array_equal(d["test_b_star"], z["test_b_star"])
+
+    rows = sweep_main([str(run), "--prefix", "s", "--out-dir", str(out_dir), "--objectives", "0:1", "1:0.5",
+                       "--lrs", "1e-4", "--ce-weights", "0", "--epochs", "1", "--batch-size", "40",
+                       "--val-trials", "3", "--alpha", "0.1"])
+    assert [r["cov_weight"] for r in sorted(rows, key=lambda r: r["name"])] == [0.0, 1.0]
+    assert rows == sorted(rows, key=lambda r: r["val_size"])               # 按验证集平均集合大小排序
+    summary = json.loads((out_dir / "s_summary.json").read_text(encoding="utf-8"))
+    assert len(summary["results"]) == 2 and (out_dir / "s_c0_l1_lr0.0001_ce0" / "stdout.txt").exists()
+    cfg = json.loads((out_dir / "s_c0_l1_lr0.0001_ce0" / "config.json").read_text(encoding="utf-8"))
+    assert cfg["cov_weight"] == 0.0 and cfg["size_weight"] == 1.0

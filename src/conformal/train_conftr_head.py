@@ -10,6 +10,7 @@
   --temperature 0.02    soft_sets 的温度 T (概率单位)
   --dispersion 0.01     平滑排序的 dispersion (概率单位)
   --size-weight 0.01    集合大小损失的权重 λ
+  --cov-weight 1        覆盖项 (集合里没有好波束) 的权重; 0 = 论文式 (3) 的基本版, 只惩罚集合大小
   --kappa 1             不惩罚的集合大小
   --ce-weight 0         额外加交叉熵的权重 (0 = 论文的纯 ConfTr)
   --min-size 1          至少试探的波束数, 训练和挑选模型时都使用
@@ -99,6 +100,7 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument("--temperature", type=float, default=0.02)
     ap.add_argument("--dispersion", type=float, default=0.01)
     ap.add_argument("--size-weight", type=float, default=0.01)
+    ap.add_argument("--cov-weight", type=float, default=1.0)
     ap.add_argument("--kappa", type=float, default=1.0)
     ap.add_argument("--ce-weight", type=float, default=0.0)
     ap.add_argument("--min-size", type=int, default=1)
@@ -107,7 +109,8 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument("--val-trials", type=int, default=50)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args(argv)
-    sys.stdout.reconfigure(line_buffering=True, errors="replace")
+    if hasattr(sys.stdout, "reconfigure"):                     # 被 sweep 重定向到内存时没有 reconfigure
+        sys.stdout.reconfigure(line_buffering=True, errors="replace")
     torch.manual_seed(args.seed)
 
     src = pathlib.Path(args.run)
@@ -147,7 +150,7 @@ def main(argv: list[str] | None = None) -> dict:
             idx = perm[i:i + args.batch_size]
             loss, st = conftr_loss(head(x_train[idx]), good_train[idx], args.alpha, args.temperature,
                                    args.dispersion, args.size_weight, args.kappa, args.min_size, args.ce_weight,
-                                   b_train[idx], args.hard_quantile)
+                                   b_train[idx], args.hard_quantile, args.cov_weight)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
