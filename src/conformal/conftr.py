@@ -1,6 +1,9 @@
 """Conformal training (ConfTr; Stutz et al., "Learning Optimal Conformal Classifiers", ICLR 2022) 的可微分版本,
 目标改为 "集合里至少有一个好波束".
 
+下文的 "好波束" 指传入的目标掩码 good (每个样本一行, True = 覆盖到它就算成功)。传入好波束掩码即 good 目标;
+传入只有最优波束 b* 为 True 的 one-hot 掩码即 best 目标 (见 posthoc.target_mask), 公式不变。
+
 训练时在每个 mini-batch 上模拟一次 post-hoc conformal (论文 §3.1), 两步都换成平滑版本, 使梯度能传回模型:
   前一半, calibration (论文 SmoothCal):
       m_i = 好波束中最大的概率; 若最高分波束本身就是好波束 (至少试探 min_size 个的规则下必然覆盖), m_i 记为 2;

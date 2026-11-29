@@ -2,11 +2,12 @@
 
 用法 (项目根目录; 目录里要有 features_best.npz 和 head_best.pt):
   python -m src.conformal.sweep_conftr_head runs/79398_all-ce --prefix sweep1
+  python -m src.conformal.sweep_conftr_head runs/79398_all-ce --prefix sweep_best --target best
 默认网格 (3 × 2 × 2 = 12 组):
   --objectives 0:1 1:0.1 1:1   每项为 "覆盖项权重:集合大小权重"; 0:1 即论文式 (3) 的基本版 (只惩罚集合大小)
   --lrs 1e-4 3e-5
   --ce-weights 0 0.1
-所有组共用的参数: --alpha 0.05 --batch-size 1000 --epochs 30 --temperature 0.02 --dispersion 0.01
+所有组共用的参数: --target good (best = 集合里有最优波束) --alpha 0.05 --batch-size 1000 --epochs 30 --temperature 0.02 --dispersion 0.01
                   --val-trials 50 --seed 0 (可修改)
 输出:
   runs/conftr/<prefix>_c<覆盖权重>_l<λ>_lr<学习率>_ce<交叉熵权重>/   每组一个目录, 内容同 train_conftr_head
@@ -25,6 +26,7 @@ import pathlib
 import sys
 from datetime import datetime
 
+from src.conformal.posthoc import TARGETS
 from src.conformal.train_conftr_head import main as train_main
 
 
@@ -41,6 +43,7 @@ def main(argv: list[str] | None = None) -> list[dict]:
     ap.add_argument("--objectives", nargs="+", type=_objective, default=[(0.0, 1.0), (1.0, 0.1), (1.0, 1.0)])
     ap.add_argument("--lrs", nargs="+", type=float, default=[1e-4, 3e-5])
     ap.add_argument("--ce-weights", nargs="+", type=float, default=[0.0, 0.1])
+    ap.add_argument("--target", default="good", choices=TARGETS)
     ap.add_argument("--alpha", type=float, default=0.05)
     ap.add_argument("--batch-size", type=int, default=1000)
     ap.add_argument("--epochs", type=int, default=30)
@@ -55,10 +58,11 @@ def main(argv: list[str] | None = None) -> list[dict]:
     out_dir = pathlib.Path(args.out_dir)
     grid = list(itertools.product(args.objectives, args.lrs, args.ce_weights))
     rows, baseline = [], None
-    print(f"共 {len(grid)} 组, 每组 {args.epochs} 个 epoch, batch {args.batch_size}, α = {args.alpha}")
+    print(f"共 {len(grid)} 组, 每组 {args.epochs} 个 epoch, batch {args.batch_size}, 目标 {args.target}, α = {args.alpha}")
     for i, ((cov, size), lr, ce) in enumerate(grid, 1):
         name = f"{args.prefix}_c{cov:g}_l{size:g}_lr{lr:g}_ce{ce:g}"
-        argv_run = [args.run, "--name", name, "--out-dir", str(out_dir), "--alpha", str(args.alpha),
+        argv_run = [args.run, "--name", name, "--out-dir", str(out_dir), "--target", args.target,
+                    "--alpha", str(args.alpha),
                     "--batch-size", str(args.batch_size), "--epochs", str(args.epochs),
                     "--temperature", str(args.temperature), "--dispersion", str(args.dispersion),
                     "--cov-weight", str(cov), "--size-weight", str(size), "--lr", str(lr), "--ce-weight", str(ce),
@@ -69,7 +73,7 @@ def main(argv: list[str] | None = None) -> list[dict]:
         (out_dir / name / "stdout.txt").write_text(buf.getvalue(), encoding="utf-8")
         first = json.loads((out_dir / name / "log.jsonl").read_text(encoding="utf-8").splitlines()[0])
         baseline = first["val_size"]
-        row = {"name": name, "cov_weight": cov, "size_weight": size, "lr": lr, "ce_weight": ce,
+        row = {"name": name, "target": args.target, "cov_weight": cov, "size_weight": size, "lr": lr, "ce_weight": ce,
                "best_epoch": best["epoch"], "val_size": best["val_size"], "val_coverage": best["val_coverage"],
                "val_top1": best["val_top1"], "val_hit1": best["val_hit1"]}
         rows.append(row)

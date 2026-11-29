@@ -9,9 +9,9 @@ import torch
 from torch.utils.data import DataLoader
 
 from src.conformal.conftr import COVERED, conformal_rank, conftr_loss, smooth_threshold, soft_sets, soft_sort_desc
-from src.conformal.posthoc import beam_costs, calibrate, prediction_sets, target_mask
+from src.conformal.posthoc import beam_costs, calibrate, prediction_sets, set_metrics, split_trials, target_mask
 from src.conformal.run_posthoc import load_outputs
-from src.conformal.train_conftr_head import build_head
+from src.conformal.train_conftr_head import build_head, val_conformal
 from src.conformal.sweep_conftr_head import main as sweep_main
 from src.conformal.train_conftr_head import main as train_main
 from src.eval.export_features import main as export_features_main
@@ -43,18 +43,19 @@ def test_conformal_rank():
     assert conformal_rank(9, 0.1) == 9 and conformal_rank(199, 0.05) == 190 and conformal_rank(8, 0.1) is None
 
 
-def _probs_and_good(n=400, seed=0):
+def _probs_and_good(n=400, seed=0, target="good"):
     logits, quality, b_star = _synthetic(n, seed)
     probs = torch.softmax(torch.from_numpy(logits).double(), dim=1)
-    good = torch.from_numpy(target_mask(quality, b_star, "good", 0.9))
+    good = torch.from_numpy(target_mask(quality, b_star, target, 0.9))
     return logits, probs, good, b_star
 
 
 @pytest.mark.parametrize("alpha", [0.05, 0.1, 0.3])
 @pytest.mark.parametrize("min_size", [0, 1])
-def test_hard_limit_reproduces_posthoc_sets(alpha, min_size):
-    """T → 0、硬排序时, 训练里模拟的校准 + 预测与 posthoc.py 的 thr 方法逐个波束一致."""
-    logits, probs, good, _ = _probs_and_good()
+@pytest.mark.parametrize("target", ["good", "best"])
+def test_hard_limit_reproduces_posthoc_sets(alpha, min_size, target):
+    """T → 0、硬排序时, 训练里模拟的校准 + 预测与 posthoc.py 的 thr 方法逐个波束一致 (两种目标都成立)."""
+    logits, probs, good, _ = _probs_and_good(target=target)
     tau = smooth_threshold(probs[:200], good[:200], alpha, 1e-3, min_size, hard=True)
     sets_train = soft_sets(probs[200:], tau, 1e-9, min_size) >= 0.5
     costs = beam_costs(logits, "ce", "thr")
@@ -134,4 +135,36 @@ def test_export_features_and_train_head_end_to_end(tmp_path):
     summary = json.loads((out_dir / "s_summary.json").read_text(encoding="utf-8"))
     assert len(summary["results"]) == 2 and (out_dir / "s_c0_l1_lr0.0001_ce0" / "stdout.txt").exists()
     cfg = json.loads((out_dir / "s_c0_l1_lr0.0001_ce0" / "config.json").read_text(encoding="utf-8"))
-    assert cfg["cov_weight"] == 0.0 and cfg["size_weight"] == 1.0
+    assert cfg["cov_weight"] == 0.0 and cfg["size_weight"] == 1.0 and cfg["target"] == "good"
+
+    # --target best: 训练和挑选 epoch 都按 "集合里有最优波束" 计算
+    best_b = train_main([str(run), "--name", "tb", "--out-dir", str(out_dir), "--epochs", "1", "--batch-size", "40",
+                         "--val-trials", "5", "--alpha", "0.1", "--target", "best"])
+    cfg = json.loads((out_dir / "tb" / "config.json").read_text(encoding="utf-8"))
+    assert cfg["target"] == "best"
+    first = json.loads((out_dir / "tb" / "log.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert first["val_size"] >= 1.0 and 0.0 <= best_b["val_coverage"] <= 1.0
+    rows = sweep_main([str(run), "--prefix", "sb", "--out-dir", str(out_dir), "--objectives", "1:0.5",
+                       "--lrs", "1e-4", "--ce-weights", "0", "--epochs", "1", "--batch-size", "40",
+                       "--val-trials", "3", "--alpha", "0.1", "--target", "best"])
+    assert rows[0]["target"] == "best"
+    cfg = json.loads((out_dir / "sb_c1_l0.5_lr0.0001_ce0" / "config.json").read_text(encoding="utf-8"))
+    assert cfg["target"] == "best"
+
+
+def test_val_conformal_target_matches_posthoc():
+    """挑选 epoch 用的验证集 conformal: best 目标的覆盖率按 b* 计算, 且与直接调用 posthoc 的结果相同."""
+    logits, quality, b_star = _synthetic(400, 1)
+    scenario = np.repeat(np.arange(4), 100)
+    for target, key in (("good", "coverage_good"), ("best", "coverage_best")):
+        r = val_conformal(logits, quality, b_star, scenario, 0.1, 0.9, 1, 4, 0, target)
+        costs = beam_costs(logits, "ce", "thr")
+        tgt = target_mask(quality, b_star, target, 0.9)
+        sizes, covs = [], []
+        for cal, ev in split_trials(len(logits), 4, 0.5, 0, groups=scenario):
+            sets = prediction_sets(costs[ev], calibrate(costs[cal], tgt[cal], 0.1, 1), 1)
+            m = set_metrics(sets, quality[ev], b_star[ev], 0.9)
+            sizes.append(m["size_mean"])
+            covs.append(m[key])
+        assert r["val_size"] == pytest.approx(np.mean(sizes)) and r["val_coverage"] == pytest.approx(np.mean(covs))
+    assert val_conformal(logits, quality, b_star, scenario, 0.1, 0.9, 1, 4, 0, "best")["val_size"] >=         val_conformal(logits, quality, b_star, scenario, 0.1, 0.9, 1, 4, 0, "good")["val_size"]

@@ -1,9 +1,11 @@
 """只训练输出 MLP 的 conformal training (ConfTr). 主体网络冻结, 输入为 src/eval/export_features.py 导出的特征,
-因此 batch 可以很大 (论文用 100–1000), 在 CPU 上就能训练.
+因此 batch 可以很大 (论文多数数据集选 100 或 500), 在 CPU 上就能训练.
 
 用法 (项目根目录; 目录里要有 features_best.npz 和 head_best.pt):
   python -m src.conformal.train_conftr_head runs/79398_all-ce --name a05_lam001
 主要参数 (默认值见 --help):
+  --target good         训练目标: good = 集合里至少有一个好波束 (默认); best = 集合里有最优波束 b*
+                        挑选 epoch 时验证集上的 conformal 也用同一个目标
   --alpha 0.05          训练时模拟的 conformal 失败率 (目标覆盖率 1−α)
   --batch-size 500      每个 batch 一半校准、一半预测
   --epochs 30  --lr 5e-4  --weight-decay 0  --seed 0
@@ -40,8 +42,8 @@ import torch
 import torch.nn as nn
 
 from src.conformal.conftr import conftr_loss
-from src.conformal.posthoc import (beam_costs, calibrate, good_mask, prediction_sets, set_metrics, split_trials,
-                                   target_mask)
+from src.conformal.posthoc import (TARGETS, beam_costs, calibrate, good_mask, prediction_sets, set_metrics,
+                                   split_trials, target_mask)
 
 
 def build_head(state: dict[str, torch.Tensor]) -> nn.Sequential:
@@ -71,16 +73,19 @@ def head_logits(head: nn.Module, feats: np.ndarray) -> np.ndarray:
 
 
 def val_conformal(logits: np.ndarray, quality: np.ndarray, b_star: np.ndarray, scenario: np.ndarray, alpha: float,
-                  ratio: float, min_size: int, trials: int, seed: int) -> dict[str, float]:
-    """验证集上的硬 conformal (thr): 按场景分层对半分, 重复 trials 次, 返回平均集合大小、覆盖率等."""
+                  ratio: float, min_size: int, trials: int, seed: int, target: str = "good") -> dict[str, float]:
+    """验证集上的硬 conformal (thr): 按场景分层对半分, 重复 trials 次, 返回平均集合大小、覆盖率等.
+
+    target 决定校准和覆盖率按哪种目标算: good = 集合里有好波束, best = 集合里有最优波束。
+    """
     costs = beam_costs(logits, "ce", "thr")
-    tgt = target_mask(quality, b_star, "good", ratio)
+    tgt = target_mask(quality, b_star, target, ratio)
     sizes, covs = [], []
     for cal, ev in split_trials(len(logits), trials, 0.5, seed, groups=scenario):
         sets = prediction_sets(costs[ev], calibrate(costs[cal], tgt[cal], alpha, min_size), min_size)
         m = set_metrics(sets, quality[ev], b_star[ev], ratio)
         sizes.append(m["size_mean"])
-        covs.append(m["coverage_good"])
+        covs.append(m["coverage_good" if target == "good" else "coverage_best"])
     good = good_mask(quality, ratio)
     top1 = logits.argmax(axis=1)
     return {"val_size": float(np.mean(sizes)), "val_coverage": float(np.mean(covs)),
@@ -92,6 +97,8 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument("run", help="含 features_best.npz 和 head_best.pt 的目录, 如 runs/79398_all-ce")
     ap.add_argument("--name", required=True, help="输出子目录名, 保存在 --out-dir 下")
     ap.add_argument("--out-dir", default="runs/conftr")
+    ap.add_argument("--target", default="good", choices=TARGETS,
+                    help="good = 集合里至少有一个好波束; best = 集合里有最优波束 b*")
     ap.add_argument("--alpha", type=float, default=0.05)
     ap.add_argument("--batch-size", type=int, default=500)
     ap.add_argument("--epochs", type=int, default=30)
@@ -118,7 +125,7 @@ def main(argv: list[str] | None = None) -> dict:
     ratio = d["train_ratio"] if args.ratio is None else args.ratio
     head = build_head(torch.load(src / "head_best.pt", map_location="cpu", weights_only=True))
     x_train = torch.from_numpy(d["train_features"])
-    good_train = torch.from_numpy(good_mask(d["train_quality"], ratio))
+    tgt_train = torch.from_numpy(target_mask(d["train_quality"], d["train_b_star"], args.target, ratio))
     b_train = torch.from_numpy(d["train_b_star"])
     n = len(x_train)
     if args.batch_size > n:
@@ -132,13 +139,15 @@ def main(argv: list[str] | None = None) -> dict:
 
     def evaluate_val() -> dict[str, float]:
         return val_conformal(head_logits(head, d["val_features"]), d["val_quality"], d["val_b_star"],
-                             d["val_scenario"], args.alpha, ratio, args.min_size, args.val_trials, args.seed)
+                             d["val_scenario"], args.alpha, ratio, args.min_size, args.val_trials, args.seed,
+                             args.target)
 
     opt = torch.optim.Adam(head.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     gen = torch.Generator().manual_seed(args.seed)
     log_f = open(out / "log.jsonl", "w", encoding="utf-8")
     rec = {"epoch": 0, "train_loss": None, **evaluate_val()}
     best, best_state = rec, {k: v.clone() for k, v in head.state_dict().items()}
+    print(f"目标 {args.target}  α {args.alpha}  (验证集覆盖率按同一目标计算)")
     print(f"epoch   0 (初始 head)  验证集: 平均集合 {rec['val_size']:.3f}  覆盖 {rec['val_coverage']:.3f}  "
           f"top1 {rec['val_top1']:.3f}  hit1 {rec['val_hit1']:.3f}")
     log_f.write(json.dumps(rec) + "\n")
@@ -148,7 +157,7 @@ def main(argv: list[str] | None = None) -> dict:
         losses, stats = [], []
         for i in range(0, n - args.batch_size + 1, args.batch_size):           # 最后不满一个 batch 的丢弃
             idx = perm[i:i + args.batch_size]
-            loss, st = conftr_loss(head(x_train[idx]), good_train[idx], args.alpha, args.temperature,
+            loss, st = conftr_loss(head(x_train[idx]), tgt_train[idx], args.alpha, args.temperature,
                                    args.dispersion, args.size_weight, args.kappa, args.min_size, args.ce_weight,
                                    b_train[idx], args.hard_quantile, args.cov_weight)
             opt.zero_grad(set_to_none=True)
