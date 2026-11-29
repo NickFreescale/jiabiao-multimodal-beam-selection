@@ -100,6 +100,16 @@ def test_grad_cache_replays_dropout():
         assert torch.allclose(g, r, atol=1e-7, rtol=1e-5)
 
 
+def test_non_finite_logit_gradient_raises():
+    """损失有限但它对输出的梯度含 nan (损失本身的问题, 不是 fp16 溢出): 立即报错, 不做第二遍."""
+    model = ToyNet()
+    x, _ = _data()
+    bad = lambda logits: ((logits[0, 0] * 0).sqrt(), {})                    # sqrt 在 0 处导数为 inf, 乘 0 得 nan
+    with pytest.raises(FloatingPointError, match="梯度含 inf / nan"):
+        cached_backward(model, _chunks(x, [5, 5]), bad, torch.device("cpu"), None, SCALER)
+    assert all(p.grad is None for p in model.parameters())
+
+
 def test_frozen_batchnorm_keeps_running_stats_but_trains_affine():
     model = ToyNet()
     x, b = _data()

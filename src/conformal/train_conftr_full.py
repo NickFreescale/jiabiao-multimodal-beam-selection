@@ -65,6 +65,7 @@ from src.eval.export_outputs import predict
 from src.train.train_stage1 import AMP_DTYPES, AMP_NAMES, build_model
 
 BN_MODES = ("frozen", "train")
+MAX_SKIP_RUN = 20      # fp16 时连续这么多步都因梯度溢出被跳过 (放大倍数已减半 20 次) 就停止: 不是普通的溢出
 
 
 class ChunkedBatchSampler(Sampler[list[int]]):
@@ -237,6 +238,7 @@ def main(argv: list[str] | None = None) -> dict:
     print(f"epoch   0 (CE 模型)  验证集: 集合 {rec['val_size']:.3f}  覆盖 {rec['val_coverage']:.3f}  "
           f"top1 {rec['val_top1']:.3f}  top3 {rec['val_top3']:.3f}  hit1 {rec['val_hit1']:.3f}")
 
+    skip_run = 0                                                   # 连续被跳过的步数 (跨 epoch 累计)
     for epoch in range(1, args.epochs + 1):
         set_train_mode(model, freeze_bn=args.bn == "frozen")
         if cuda:
@@ -254,13 +256,25 @@ def main(argv: list[str] | None = None) -> dict:
                 loss, st = cached_backward(model, chunks, make_loss(chunks), device, amp_dtype, scaler)
             except FloatingPointError as e:
                 raise SystemExit(f"epoch {epoch} step {step}: {e}, 停止训练") from e
+            norm = None
             if args.grad_clip:
                 scaler.unscale_(opt)                                # 裁剪前先把梯度缩回真实大小
-                norms.append(float(torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)))
+                norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip))
             scale = scaler.get_scale()
             scaler.step(opt)
             scaler.update()
-            skipped += int(scaler.is_enabled() and scaler.get_scale() < scale)   # fp16 梯度溢出, 这一步被跳过
+            if scaler.is_enabled() and scaler.get_scale() < scale:   # fp16 梯度溢出: 这一步被跳过, 放大倍数减半
+                skipped += 1
+                skip_run += 1
+                print(f"  epoch {epoch} 第 {step + 1} 步: fp16 梯度溢出, 跳过; 放大倍数 {scale:g} → "
+                      f"{scaler.get_scale():g}")
+                if skip_run >= MAX_SKIP_RUN:
+                    raise SystemExit(f"连续 {skip_run} 步因 fp16 梯度溢出被跳过 (放大倍数已降到 {scaler.get_scale():g}), "
+                                     f"参数没有更新, 停止训练")
+            else:
+                skip_run = 0
+                if norm is not None:
+                    norms.append(norm)
             losses.append(loss)
             stats.append(st)
             n_seen += n_in
@@ -274,6 +288,7 @@ def main(argv: list[str] | None = None) -> dict:
                **{f"train_{k}": float(np.mean([s[k] for s in stats])) for k in stats[0] if k != "replay_diff"},
                "replay_diff": max(s["replay_diff"] for s in stats),
                "grad_norm": float(np.mean(norms)) if norms else None, "steps": step, "skipped_steps": skipped,
+               "amp_scale": scaler.get_scale() if scaler.is_enabled() else None,
                "train_s": round(train_s, 1), "samples_per_s": round(n_seen / train_s, 1),
                "peak_mem_gb": round(torch.cuda.max_memory_allocated(device) / 2**30, 2) if cuda else None,
                **evaluate_val()}
@@ -285,7 +300,7 @@ def main(argv: list[str] | None = None) -> dict:
             best, mark = rec, "  *"
             save("best.pt", epoch, rec)
         print(f"epoch {epoch:3d}  loss {rec['train_loss']:.4f}  τ {rec['train_tau']:.4f}  "
-              f"软集合 {rec['train_soft_size']:.2f}  两遍差异 {rec['replay_diff']:.1e}  跳过 {skipped}  "
+              f"软集合 {rec['train_soft_size']:.2f}  两遍差异 {rec['replay_diff']:.1e}  跳过 {skipped}/{step}  "
               f"{rec['samples_per_s']:.0f} 样本/s  显存 {rec['peak_mem_gb']} GB  验证集: 集合 {rec['val_size']:.3f}  "
               f"覆盖 {rec['val_coverage']:.3f}  top1 {rec['val_top1']:.3f}  top3 {rec['val_top3']:.3f}{mark}")
     log_f.close()

@@ -80,6 +80,8 @@ def cached_backward(model: nn.Module, chunks: list[dict[str, torch.Tensor]],
     if not torch.isfinite(loss):
         raise FloatingPointError(f"损失为 {loss.item()}")
     (grad,) = torch.autograd.grad(loss, logits)
+    if not torch.isfinite(grad).all():                 # 与 fp16 反向时的溢出区分开: 这里出问题说明损失本身有问题
+        raise FloatingPointError("损失对输出的梯度含 inf / nan")
 
     replay_diff, start = 0.0, 0
     for chunk, state, first in zip(chunks, states, outs):                  # 第二遍: 逐块重新前向并反向
